@@ -1,0 +1,266 @@
+name: High on Life - IPA (No-BC)
+
+on:
+  workflow_dispatch:
+    inputs:
+      drive_folder_id:
+        description: "Google Drive folder ID holding the High on Life NSP/XCI/NSZ files (base + update + DLC)"
+        required: true
+        default: ""
+      output_folder_id:
+        description: "Drive folder ID to put the finished IPA in (empty = the same folder as the game files)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 360
+
+    steps:
+      - name: Check out NXNative No-BC
+        uses: actions/checkout@v4
+        with:
+          repository: mianmuhammadse/nxnative
+          ref: no-bc
+          path: nxnative
+
+      - name: Check available disk space
+        run: df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app
+          xcodebuild -version
+          xcodebuild -downloadComponent MetalToolchain
+          brew update
+          brew install python@3.12 xcodegen zstd glslang
+          echo "$(brew --prefix python@3.12)/bin" >> "$GITHUB_PATH"
+
+      - name: Install Python dependencies
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/nx-venv"
+          "$RUNNER_TEMP/nx-venv/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/nx-venv/bin/python" -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic backports.zstd
+
+      - name: Download game from Google Drive and write keys
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          FOLDER_ID: ${{ inputs.drive_folder_id }}
+          PROD_KEYS: ${{ secrets.PROD_KEYS }}
+        run: |
+          set -euo pipefail
+          GAME_DIR="$RUNNER_TEMP/highonlife"
+          mkdir -p "$GAME_DIR"
+
+          for name in GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET GOOGLE_REFRESH_TOKEN FOLDER_ID PROD_KEYS; do
+            test -n "${!name}" || { echo "Missing required secret or input: $name"; exit 1; }
+          done
+
+          GAME_DIR="$GAME_DIR" "$RUNNER_TEMP/nx-venv/bin/python" - <<'PY'
+          import hashlib, json, os, time, urllib.error, urllib.parse, urllib.request
+
+          GAME_EXT = (".nsp", ".xci", ".nsz", ".xcz")
+
+          def token():
+              data = urllib.parse.urlencode({
+                  "client_id": os.environ["GOOGLE_CLIENT_ID"].strip(),
+                  "client_secret": os.environ["GOOGLE_CLIENT_SECRET"].strip(),
+                  "refresh_token": os.environ["GOOGLE_REFRESH_TOKEN"].strip(),
+                  "grant_type": "refresh_token",
+              }).encode()
+              try:
+                  with urllib.request.urlopen("https://oauth2.googleapis.com/token", data) as r:
+                      return json.load(r)["access_token"]
+              except urllib.error.HTTPError as e:
+                  print("GOOGLE TOKEN ERROR %d: %s" % (e.code, e.read().decode()), flush=True)
+                  raise
+
+          def api(url):
+              req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token()})
+              return urllib.request.urlopen(req)
+
+          q = urllib.parse.quote("'%s' in parents and trashed=false" % os.environ["FOLDER_ID"].strip())
+          url = ("https://www.googleapis.com/drive/v3/files?q=" + q +
+                 "&fields=files(id,name,size,md5Checksum)&pageSize=100"
+                 "&supportsAllDrives=true&includeItemsFromAllDrives=true")
+          files = json.load(api(url))["files"]
+          # Only game files: the folder may also hold finished IPAs or other things
+          games = [f for f in files if f["name"].lower().endswith(GAME_EXT)]
+          print("Folder holds %d file(s), %d game file(s)" % (len(files), len(games)), flush=True)
+          if not games:
+              raise SystemExit("No .nsp/.xci/.nsz/.xcz files found in that Drive folder")
+
+          def download(f, dest):
+              md5 = hashlib.md5()
+              got = 0
+              with api("https://www.googleapis.com/drive/v3/files/%s?alt=media&supportsAllDrives=true" % f["id"]) as r, open(dest, "wb") as out:
+                  while True:
+                      chunk = r.read(8 * 1024 * 1024)
+                      if not chunk:
+                          break
+                      out.write(chunk)
+                      md5.update(chunk)
+                      got += len(chunk)
+              if f.get("size") and got != int(f["size"]):
+                  raise IOError("size mismatch: got %d, expected %s" % (got, f["size"]))
+              if f.get("md5Checksum") and md5.hexdigest() != f["md5Checksum"]:
+                  raise IOError("md5 mismatch: got %s, expected %s" % (md5.hexdigest(), f["md5Checksum"]))
+
+          bad = []
+          for f in games:
+              dest = os.path.join(os.environ["GAME_DIR"], f["name"])
+              print("Downloading", f["name"], f.get("size"), flush=True)
+              for attempt in range(1, 5):
+                  try:
+                      download(f, dest)
+                      print("  verified OK", flush=True)
+                      break
+                  except Exception as e:
+                      print("  attempt %d failed: %s" % (attempt, e), flush=True)
+                      time.sleep(5 * attempt)
+              else:
+                  bad.append(f["name"])
+
+          if bad:
+              raise SystemExit("These files did not download intact (the copy on Drive itself may be bad): " + ", ".join(bad))
+          PY
+
+          printf '%s' "$PROD_KEYS" > "$RUNNER_TEMP/prod.keys"
+          test -s "$RUNNER_TEMP/prod.keys"
+          echo "Total game files prepared: $(find "$GAME_DIR" -maxdepth 1 -type f | wc -l | tr -d ' ')"
+          ls -lh "$GAME_DIR"
+          df -h /
+
+      - name: Build unsigned High on Life IPA
+        working-directory: nxnative
+        env:
+          DM_NO_BC_ASTC: all
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/nx-venv/bin/python" scripts/build_ipa_from_nsp.py "$RUNNER_TEMP/highonlife" -k "$RUNNER_TEMP/prod.keys" --allow-other-metal -o "$RUNNER_TEMP/HIGH-ON-LIFE.ipa"
+
+      - name: Upload IPA to Google Drive
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          OUTPUT_FOLDER_ID: ${{ inputs.output_folder_id }}
+          DRIVE_FOLDER_ID: ${{ inputs.drive_folder_id }}
+          IPA: ${{ runner.temp }}/HIGH-ON-LIFE.ipa
+        run: |
+          test -f "$IPA" || { echo "::error::No IPA was produced"; exit 1; }
+          ls -lh "$IPA"
+          python3 - <<'PY'
+          import json, os, time, urllib.parse, urllib.request, urllib.error
+
+          path = os.environ["IPA"]
+          size = os.path.getsize(path)
+          name = os.path.basename(path)
+          folder = os.environ.get("OUTPUT_FOLDER_ID", "").strip() or os.environ.get("DRIVE_FOLDER_ID", "").strip()
+          CHUNK = 64 * 1024 * 1024  # multiple of 256 KiB, as Drive requires
+
+          cache = {"t": 0, "v": None}
+
+          def token():
+              if cache["v"] and time.time() - cache["t"] < 2400:
+                  return cache["v"]
+              data = urllib.parse.urlencode({
+                  "client_id": os.environ["GOOGLE_CLIENT_ID"].strip(),
+                  "client_secret": os.environ["GOOGLE_CLIENT_SECRET"].strip(),
+                  "refresh_token": os.environ["GOOGLE_REFRESH_TOKEN"].strip(),
+                  "grant_type": "refresh_token",
+              }).encode()
+              try:
+                  with urllib.request.urlopen("https://oauth2.googleapis.com/token", data) as r:
+                      cache["v"] = json.load(r)["access_token"]
+              except urllib.error.HTTPError as e:
+                  print("GOOGLE TOKEN ERROR %d: %s" % (e.code, e.read().decode()), flush=True)
+                  raise
+              cache["t"] = time.time()
+              return cache["v"]
+
+          meta = {"name": name}
+          if folder:
+              meta["parents"] = [folder]
+          req = urllib.request.Request(
+              "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true",
+              data=json.dumps(meta).encode(), method="POST",
+              headers={
+                  "Authorization": "Bearer " + token(),
+                  "Content-Type": "application/json; charset=UTF-8",
+                  "X-Upload-Content-Type": "application/octet-stream",
+                  "X-Upload-Content-Length": str(size),
+              })
+          session = urllib.request.urlopen(req).headers["Location"]
+
+          def put(data, content_range):
+              req = urllib.request.Request(
+                  session, data=data, method="PUT",
+                  headers={
+                      "Authorization": "Bearer " + token(),
+                      "Content-Length": str(len(data)),
+                      "Content-Range": content_range,
+                  })
+              try:
+                  with urllib.request.urlopen(req, timeout=600) as r:
+                      return r.status, r.read(), r.headers
+              except urllib.error.HTTPError as e:
+                  if e.code == 308:
+                      return 308, b"", e.headers
+                  raise
+
+          def next_offset(headers):
+              rng = headers.get("Range")
+              return int(rng.split("-")[1]) + 1 if rng else 0
+
+          offset = 0
+          result = None
+          with open(path, "rb") as f:
+              while offset < size:
+                  f.seek(offset)
+                  data = f.read(min(CHUNK, size - offset))
+                  end = offset + len(data) - 1
+                  for attempt in range(6):
+                      try:
+                          status, body, headers = put(data, "bytes %d-%d/%d" % (offset, end, size))
+                          break
+                      except Exception as e:
+                          print("chunk failed (%s), retrying" % e, flush=True)
+                          time.sleep(5 * (attempt + 1))
+                          try:
+                              status, body, headers = put(b"", "bytes */%d" % size)
+                              break
+                          except Exception as e2:
+                              status = None
+                  if status is None:
+                      raise SystemExit("Upload failed after retries")
+                  if status in (200, 201):
+                      result = json.loads(body)
+                      offset = size
+                  else:
+                      offset = next_offset(headers)
+                  print("uploaded %d / %d MB" % (offset // 1048576, size // 1048576), flush=True)
+
+          print("Done. Drive file:", result)
+          PY
+
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: high-on-life-build-logs
+          path: |
+            ${{ runner.temp }}/highonlife/*_build/logs/**
+            ${{ runner.temp }}/highonlife/*_build/profile/**
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Remove temporary keys
+        if: always()
+        run: rm -f "$RUNNER_TEMP/prod.keys"
