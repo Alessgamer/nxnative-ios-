@@ -1,4 +1,4 @@
-name: Donkey Kong Country: Tropical Freeze - IPA (No-BC)
+name: "Donkey Kong Country: Tropical Freeze - IPA (No-BC)"
 
 "on":
   workflow_dispatch:
@@ -157,7 +157,7 @@ jobs:
           ls -lh "$GAME_DIR"
           df -h /
 
-      - name: Build unsigned Donkey Kong Country: Tropical Freeze IPA
+      - name: "Build unsigned Donkey Kong Country: Tropical Freeze IPA"
         working-directory: nxnative
         env:
           DM_NO_BC_ASTC: all
