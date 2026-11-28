@@ -4,7 +4,7 @@ name: "Another Crab's Treasure - IPA (No-BC)"
   workflow_dispatch:
     inputs:
       drive_folder_id:
-        description: "Google Drive folder ID holding the Another Crab's Treasure NSP/XCI/NSZ files (base + update + DLC)"
+        description: "Google Drive folder ID holding the Another Crab's Treasure base game, required update, and optional DLC files"
         required: true
         default: ""
       output_folder_id:
@@ -72,7 +72,7 @@ jobs:
           done
 
           GAME_DIR="$GAME_DIR" "$RUNNER_TEMP/nx-venv/bin/python" - <<'PY'
-          import hashlib, json, os, re, time, urllib.error, urllib.parse, urllib.request
+          import hashlib, json, os, time, urllib.error, urllib.parse, urllib.request
 
           GAME_EXT = (".nsp", ".xci", ".nsz", ".xcz")
 
@@ -110,24 +110,33 @@ jobs:
               if not next_page:
                   break
               params["pageToken"] = next_page
-          # Base-game-only diagnostic build: ignore filenames explicitly marked as updates or DLC.
-          update_dlc_name = re.compile(
-              r"(?:^|[^a-z0-9])(?:update|patch|dlc|addon|add-on|add_on)(?:$|[^a-z0-9])",
-              re.IGNORECASE,
-          )
-          game_packages = [f for f in files if f["name"].lower().endswith(GAME_EXT)]
-          games = [f for f in game_packages if not update_dlc_name.search(f["name"])]
+          # Only game files: the folder may also hold finished IPAs or other things
+          games = [f for f in files if f["name"].lower().endswith(GAME_EXT)]
+          print("Folder holds %d file(s), %d game file(s)" % (len(files), len(games)), flush=True)
+          if not games:
+              raise SystemExit("No .nsp/.xci/.nsz/.xcz files found in that Drive folder")
+
+          # This game's base program is sparse and cannot be extracted without its update.
+          # The title IDs are also present in the standard NXNative package filenames.
+          base_title_id = "0100a21017c42000"
+          update_title_id = "0100a21017c42800"
+          base_files = [f for f in games if base_title_id in f["name"].lower()]
+          update_files = [f for f in games if update_title_id in f["name"].lower()]
+          if not base_files:
+              raise SystemExit(
+                  "Missing Another Crab's Treasure base package "
+                  f"({base_title_id.upper()}) in the Drive folder"
+              )
+          if not update_files:
+              raise SystemExit(
+                  "Missing the required Another Crab's Treasure update package "
+                  f"({update_title_id.upper()}); the base package alone cannot be extracted"
+              )
           print(
-              "Folder holds %d file(s), %d game package(s), %d base candidate(s)" %
-              (len(files), len(game_packages), len(games)),
+              "Verified required packages: %d base, %d update; other game files (including DLC) will also be included"
+              % (len(base_files), len(update_files)),
               flush=True,
           )
-          if len(games) != 1:
-              candidates = ", ".join(f["name"] for f in games) or "none"
-              raise SystemExit(
-                  "Expected exactly one identifiable base-game package after excluding "
-                  "files labeled update/patch/DLC; found %d: %s" % (len(games), candidates)
-              )
 
           def download(f, dest):
               md5 = hashlib.md5()
