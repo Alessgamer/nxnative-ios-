@@ -1,10 +1,10 @@
-name: "Security Breach - IPA (No-BC)"
+name: "Another Crab's Treasure - IPA (No-BC)"
 
 "on":
   workflow_dispatch:
     inputs:
       drive_folder_id:
-        description: "Google Drive folder ID holding the Security Breach NSP/XCI/NSZ files (base + update + DLC)"
+        description: "Google Drive folder ID holding the Another Crab's Treasure NSP/XCI/NSZ files (base + update + DLC)"
         required: true
         default: ""
       output_folder_id:
@@ -55,7 +55,7 @@ jobs:
           echo "Disk space after cleanup:"
           df -h /
 
-      - name: Download Security Breach from Google Drive and write keys
+      - name: Download game from Google Drive and write keys
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
@@ -64,7 +64,7 @@ jobs:
           PROD_KEYS: ${{ secrets.PROD_KEYS }}
         run: |
           set -euo pipefail
-          GAME_DIR="$RUNNER_TEMP/security-breach"
+          GAME_DIR="$RUNNER_TEMP/anothercrabstreasure"
           mkdir -p "$GAME_DIR"
 
           for name in GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET GOOGLE_REFRESH_TOKEN FOLDER_ID PROD_KEYS; do
@@ -157,20 +157,20 @@ jobs:
           ls -lh "$GAME_DIR"
           df -h /
 
-      - name: "Build unsigned Security Breach IPA"
+      - name: "Build unsigned Another Crab's Treasure IPA"
         working-directory: nxnative
         env:
           DM_NO_BC_ASTC: all
         run: |
           set -euo pipefail
-          BUILD_LOG="$RUNNER_TEMP/security-breach-build.log"
+          BUILD_LOG="$RUNNER_TEMP/anothercrabstreasure-build.log"
           "$RUNNER_TEMP/nx-venv/bin/python" scripts/build_ipa_from_nsp.py \
-            "$RUNNER_TEMP/security-breach" \
+            "$RUNNER_TEMP/anothercrabstreasure" \
             -k "$RUNNER_TEMP/prod.keys" \
             --allow-other-metal \
             --romfs separate \
             --keep-extracted \
-            -o "$RUNNER_TEMP/SECURITY-BREACH.ipa" 2>&1 | tee "$BUILD_LOG"
+            -o "$RUNNER_TEMP/ANOTHER-CRABS-TREASURE.ipa" 2>&1 | tee "$BUILD_LOG"
 
           python3 - "$BUILD_LOG" "$GITHUB_ENV" <<'PY'
           import os
@@ -197,14 +197,14 @@ jobs:
           print(f"Verified separate RomFS image: {romfs_image} ({romfs_image.stat().st_size:,} bytes)")
           PY
 
-      - name: Upload Security Breach IPA and separate game data to Google Drive
+      - name: Upload IPA and separate game data to Google Drive
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
           OUTPUT_FOLDER_ID: ${{ inputs.output_folder_id }}
           DRIVE_FOLDER_ID: ${{ inputs.drive_folder_id }}
-          IPA: ${{ runner.temp }}/GROUNDED.ipa
+          IPA: ${{ runner.temp }}/ANOTHER-CRABS-TREASURE.ipa
           ROMFS_IMAGE: ${{ env.ROMFS_IMAGE }}
         run: |
           set -euo pipefail
@@ -323,7 +323,7 @@ jobs:
                   raise RuntimeError(f"Drive upload for {remote_name} ended without a completed response")
               print(f"Drive upload complete: {remote_name} (file ID: {result.get('id', 'unknown')})", flush=True)
 
-          upload_file(os.environ["IPA"], "SECURITY-BREACH.ipa")
+          upload_file(os.environ["IPA"], "ANOTHER-CRABS-TREASURE.ipa")
           upload_file(os.environ["ROMFS_IMAGE"], "RomFS.img")
           PY
 
@@ -331,10 +331,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: security-breach-build-logs
+          name: another-crabs-treasure-build-logs
           path: |
-            ${{ runner.temp }}/security-breach/*_build/logs/**
-            ${{ runner.temp }}/security-breach/*_build/profile/**
+            ${{ runner.temp }}/anothercrabstreasure/*_build/logs/**
+            ${{ runner.temp }}/anothercrabstreasure/*_build/profile/**
           if-no-files-found: warn
           retention-days: 7
 
