@@ -1,16 +1,16 @@
-name: "Rabbids: Party of Legends - IPA (No-BC)"
+name: "NXNative - IPA (No-BC)"
 
 "on":
   workflow_dispatch:
     inputs:
-      drive_folder_id:
-        description: "Google Drive folder ID holding the Rabbids: Party of Legends base game, required update, and optional DLC files"
+      game_urls:
+        description: "Direct URLs (one per line or comma-separated) for the game files (.nsp, .xci, .nsz, .xcz)"
         required: true
         default: ""
-      output_folder_id:
-        description: "Drive folder ID to put the finished IPA in (empty = the same folder as the game files)"
+      ipa_name:
+        description: "Output IPA filename (without .ipa)"
         required: false
-        default: ""
+        default: "NXNative-Game"
 
 permissions:
   contents: read
@@ -55,147 +55,105 @@ jobs:
           echo "Disk space after cleanup:"
           df -h /
 
-      - name: Download game from Google Drive and write keys
+      - name: Download game from direct URLs and write keys
         env:
-          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
-          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
-          FOLDER_ID: ${{ inputs.drive_folder_id }}
+          GAME_URLS: ${{ inputs.game_urls }}
           PROD_KEYS: ${{ secrets.PROD_KEYS }}
         run: |
           set -euo pipefail
-          GAME_DIR="$RUNNER_TEMP/rabbidspartyoflegends"
+          GAME_DIR="$RUNNER_TEMP/game_files"
           mkdir -p "$GAME_DIR"
 
-          for name in GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET GOOGLE_REFRESH_TOKEN FOLDER_ID PROD_KEYS; do
-            test -n "${!name}" || { echo "Missing required secret or input: $name"; exit 1; }
-          done
+          test -n "$GAME_URLS" || { echo "Missing required input: GAME_URLS"; exit 1; }
+          test -n "$PROD_KEYS" || { echo "Missing required secret: PROD_KEYS"; exit 1; }
 
           GAME_DIR="$GAME_DIR" "$RUNNER_TEMP/nx-venv/bin/python" - <<'PY'
-          import hashlib, json, os, time, urllib.error, urllib.parse, urllib.request
+          import os
+          import re
+          import time
+          import urllib.parse
+          import urllib.request
 
           GAME_EXT = (".nsp", ".xci", ".nsz", ".xcz")
+          raw = os.environ["GAME_URLS"].replace(",", "\n")
+          urls = [line.strip() for line in raw.splitlines() if line.strip()]
+          if not urls:
+              raise SystemExit("No URLs provided in game_urls")
 
-          def token():
-              data = urllib.parse.urlencode({
-                  "client_id": os.environ["GOOGLE_CLIENT_ID"].strip(),
-                  "client_secret": os.environ["GOOGLE_CLIENT_SECRET"].strip(),
-                  "refresh_token": os.environ["GOOGLE_REFRESH_TOKEN"].strip(),
-                  "grant_type": "refresh_token",
-              }).encode()
-              try:
-                  with urllib.request.urlopen("https://oauth2.googleapis.com/token", data) as r:
-                      return json.load(r)["access_token"]
-              except urllib.error.HTTPError as e:
-                  print("GOOGLE TOKEN ERROR %d: %s" % (e.code, e.read().decode()), flush=True)
-                  raise
+          def filename_from_response(url, headers, idx):
+              cd = headers.get("Content-Disposition", "")
+              m = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^";\r\n]+)"?', cd, re.I)
+              if m:
+                  name = urllib.parse.unquote(m.group(1)).strip()
+                  if name:
+                      return os.path.basename(name)
+              path_name = os.path.basename(urllib.parse.urlparse(url).path)
+              path_name = urllib.parse.unquote(path_name).strip()
+              if path_name:
+                  return path_name
+              return f"package_{idx}.nsp"
 
-          def api(url):
-              req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token()})
-              return urllib.request.urlopen(req)
+          def download_url(url, dest_dir, idx):
+              req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+              with urllib.request.urlopen(req, timeout=300) as resp:
+                  name = filename_from_response(url, resp.headers, idx)
+                  dest = os.path.join(dest_dir, name)
+                  with open(dest, "wb") as out:
+                      while True:
+                          chunk = resp.read(8 * 1024 * 1024)
+                          if not chunk:
+                              break
+                          out.write(chunk)
+              return dest
 
-          params = {
-              "q": "'%s' in parents and trashed=false" % os.environ["FOLDER_ID"].strip(),
-              "fields": "nextPageToken,files(id,name,size,md5Checksum)",
-              "pageSize": 1000,
-              "supportsAllDrives": "true",
-              "includeItemsFromAllDrives": "true",
-          }
-          files = []
-          while True:
-              page_url = "https://www.googleapis.com/drive/v3/files?" + urllib.parse.urlencode(params)
-              page = json.load(api(page_url))
-              files.extend(page.get("files", []))
-              next_page = page.get("nextPageToken")
-              if not next_page:
-                  break
-              params["pageToken"] = next_page
-          # Only game files: the folder may also hold finished IPAs or other things
-          games = [f for f in files if f["name"].lower().endswith(GAME_EXT)]
-          print("Folder holds %d file(s), %d game file(s)" % (len(files), len(games)), flush=True)
-          if not games:
-              raise SystemExit("No .nsp/.xci/.nsz/.xcz files found in that Drive folder")
-
-          # This game's base program is sparse and cannot be extracted without its update.
-          # The title IDs are also present in the standard NXNative package filenames.
-          base_title_id = "01008970149b0000"
-          update_title_id = "01008970149b0800"
-          base_files = [f for f in games if base_title_id in f["name"].lower()]
-          update_files = [f for f in games if update_title_id in f["name"].lower()]
-          if not base_files:
-              raise SystemExit(
-                  "Missing Rabbids: Party of Legends base package "
-                  f"({base_title_id.upper()}) in the Drive folder"
-              )
-          if not update_files:
-              raise SystemExit(
-                  "Missing the required Rabbids: Party of Legends update package "
-                  f"({update_title_id.upper()}); the base package alone cannot be extracted"
-              )
-          print(
-              "Verified required packages: %d base, %d update; other game files (including DLC) will also be included"
-              % (len(base_files), len(update_files)),
-              flush=True,
-          )
-
-          def download(f, dest):
-              md5 = hashlib.md5()
-              got = 0
-              with api("https://www.googleapis.com/drive/v3/files/%s?alt=media&supportsAllDrives=true" % f["id"]) as r, open(dest, "wb") as out:
-                  while True:
-                      chunk = r.read(8 * 1024 * 1024)
-                      if not chunk:
-                          break
-                      out.write(chunk)
-                      md5.update(chunk)
-                      got += len(chunk)
-              if f.get("size") and got != int(f["size"]):
-                  raise IOError("size mismatch: got %d, expected %s" % (got, f["size"]))
-              if f.get("md5Checksum") and md5.hexdigest() != f["md5Checksum"]:
-                  raise IOError("md5 mismatch: got %s, expected %s" % (md5.hexdigest(), f["md5Checksum"]))
-
-          bad = []
-          for f in games:
-              dest = os.path.join(os.environ["GAME_DIR"], f["name"])
-              print("Downloading", f["name"], f.get("size"), flush=True)
+          downloaded = []
+          for i, url in enumerate(urls, start=1):
+              print(f"Downloading [{i}/{len(urls)}]: {url}", flush=True)
               for attempt in range(1, 5):
                   try:
-                      download(f, dest)
-                      print("  verified OK", flush=True)
+                      path = download_url(url, os.environ["GAME_DIR"], i)
+                      print(f"  saved to {path} ({os.path.getsize(path):,} bytes)", flush=True)
+                      downloaded.append(path)
                       break
                   except Exception as e:
-                      print("  attempt %d failed: %s" % (attempt, e), flush=True)
+                      print(f"  attempt {attempt} failed: {e}", flush=True)
+                      if attempt == 4:
+                          raise SystemExit(f"Failed downloading {url}: {e}")
                       time.sleep(5 * attempt)
-              else:
-                  bad.append(f["name"])
 
-          if bad:
-              raise SystemExit("These files did not download intact (the copy on Drive itself may be bad): " + ", ".join(bad))
+          games = [p for p in downloaded if p.lower().endswith(GAME_EXT)]
+          if not games:
+              raise SystemExit("No .nsp/.xci/.nsz/.xcz files found after download")
+          print(f"Downloaded {len(games)} game file(s)", flush=True)
           PY
 
           printf '%s' "$PROD_KEYS" > "$RUNNER_TEMP/prod.keys"
           test -s "$RUNNER_TEMP/prod.keys"
-          echo "Total game files prepared: $(find "$GAME_DIR" -maxdepth 1 -type f | wc -l | tr -d ' ')"
           ls -lh "$GAME_DIR"
           df -h /
 
-      - name: "Build unsigned Rabbids: Party of Legends IPA"
+      - name: "Build unsigned IPA"
         working-directory: nxnative
         env:
           DM_NO_BC_ASTC: all
+          IPA_NAME: ${{ inputs.ipa_name }}
         run: |
           set -euo pipefail
-          BUILD_LOG="$RUNNER_TEMP/rabbidspartyoflegends-build.log"
+          SAFE_NAME="$(printf '%s' "${IPA_NAME:-NXNative-Game}" | tr -c 'A-Za-z0-9._-' '_')"
+          test -n "$SAFE_NAME" || SAFE_NAME="NXNative-Game"
+          OUT_IPA="$RUNNER_TEMP/${SAFE_NAME}.ipa"
+          echo "OUT_IPA=$OUT_IPA" >> "$GITHUB_ENV"
+
+          BUILD_LOG="$RUNNER_TEMP/nxnative-build.log"
           "$RUNNER_TEMP/nx-venv/bin/python" scripts/build_ipa_from_nsp.py \
-            "$RUNNER_TEMP/rabbidspartyoflegends" \
+            "$RUNNER_TEMP/game_files" \
             -k "$RUNNER_TEMP/prod.keys" \
             --allow-other-metal \
             --romfs separate \
             --keep-extracted \
-            -o "$RUNNER_TEMP/RABBIDS-PARTY-OF-LEGENDS.ipa" 2>&1 | tee "$BUILD_LOG"
+            -o "$OUT_IPA" 2>&1 | tee "$BUILD_LOG"
 
           python3 - "$BUILD_LOG" "$GITHUB_ENV" <<'PY'
-          import os
           import sys
           from pathlib import Path
 
@@ -209,154 +167,32 @@ jobs:
           if not matches:
               raise SystemExit("Build log did not report the separate RomFS image path")
           romfs_image = matches[-1].expanduser().resolve()
-          if not romfs_image.is_file():
-              raise SystemExit(f"Separate RomFS image does not exist: {romfs_image}")
-          if romfs_image.stat().st_size == 0:
-              raise SystemExit(f"Separate RomFS image is empty: {romfs_image}")
+          if not romfs_image.is_file() or romfs_image.stat().st_size == 0:
+              raise SystemExit(f"Separate RomFS image missing or empty: {romfs_image}")
 
           with github_env.open("a") as out:
               out.write(f"ROMFS_IMAGE={romfs_image}\n")
           print(f"Verified separate RomFS image: {romfs_image} ({romfs_image.stat().st_size:,} bytes)")
           PY
 
-      - name: Upload IPA and separate game data to Google Drive
-        env:
-          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
-          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
-          OUTPUT_FOLDER_ID: ${{ inputs.output_folder_id }}
-          DRIVE_FOLDER_ID: ${{ inputs.drive_folder_id }}
-          IPA: ${{ runner.temp }}/RABBIDS-PARTY-OF-LEGENDS.ipa
-          ROMFS_IMAGE: ${{ env.ROMFS_IMAGE }}
-        run: |
-          set -euo pipefail
-          test -s "$IPA" || { echo "::error::No IPA was produced"; exit 1; }
-          test -s "$ROMFS_IMAGE" || { echo "::error::Separate RomFS image is missing or empty"; exit 1; }
-          ls -lh "$IPA" "$ROMFS_IMAGE"
-          python3 - <<'PY'
-          import json
-          import os
-          import time
-          import urllib.error
-          import urllib.parse
-          import urllib.request
-
-          CHUNK_SIZE = 64 * 1024 * 1024  # Google Drive requires non-final chunks in 256 KiB multiples.
-          FOLDER_ID = os.environ.get("OUTPUT_FOLDER_ID", "").strip() or os.environ["DRIVE_FOLDER_ID"].strip()
-          TOKEN_CACHE = {"value": None, "time": 0.0}
-
-          def access_token():
-              if TOKEN_CACHE["value"] and time.time() - TOKEN_CACHE["time"] < 2400:
-                  return TOKEN_CACHE["value"]
-              form = urllib.parse.urlencode({
-                  "client_id": os.environ["GOOGLE_CLIENT_ID"].strip(),
-                  "client_secret": os.environ["GOOGLE_CLIENT_SECRET"].strip(),
-                  "refresh_token": os.environ["GOOGLE_REFRESH_TOKEN"].strip(),
-                  "grant_type": "refresh_token",
-              }).encode()
-              request = urllib.request.Request("https://oauth2.googleapis.com/token", data=form)
-              with urllib.request.urlopen(request, timeout=60) as response:
-                  TOKEN_CACHE["value"] = json.load(response)["access_token"]
-              TOKEN_CACHE["time"] = time.time()
-              return TOKEN_CACHE["value"]
-
-          def next_offset(headers):
-              value = headers.get("Range", "")
-              return int(value.rsplit("-", 1)[1]) + 1 if value else 0
-
-          def upload_file(path, remote_name):
-              size = os.path.getsize(path)
-              metadata = {"name": remote_name, "parents": [FOLDER_ID]}
-              request = urllib.request.Request(
-                  "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true",
-                  data=json.dumps(metadata).encode(),
-                  method="POST",
-                  headers={
-                      "Authorization": "Bearer " + access_token(),
-                      "Content-Type": "application/json; charset=UTF-8",
-                      "X-Upload-Content-Type": "application/octet-stream",
-                      "X-Upload-Content-Length": str(size),
-                  },
-              )
-              with urllib.request.urlopen(request, timeout=60) as response:
-                  session_url = response.headers.get("Location")
-              if not session_url:
-                  raise RuntimeError("Google Drive did not return a resumable upload URL")
-
-              def send(data, content_range):
-                  req = urllib.request.Request(
-                      session_url,
-                      data=data,
-                      method="PUT",
-                      headers={
-                          "Authorization": "Bearer " + access_token(),
-                          "Content-Length": str(len(data)),
-                          "Content-Range": content_range,
-                      },
-                  )
-                  try:
-                      with urllib.request.urlopen(req, timeout=600) as response:
-                          return response.status, response.read(), response.headers
-                  except urllib.error.HTTPError as error:
-                      if error.code == 308:
-                          return 308, b"", error.headers
-                      raise
-
-              def query_server_offset():
-                  status, body, headers = send(b"", f"bytes */{size}")
-                  if status in (200, 201):
-                      return size, json.loads(body)
-                  if status == 308:
-                      return next_offset(headers), None
-                  raise RuntimeError(f"Unexpected Drive upload status while checking offset: {status}")
-
-              offset = 0
-              result = None
-              with open(path, "rb") as source:
-                  while offset < size:
-                      source.seek(offset)
-                      chunk = source.read(min(CHUNK_SIZE, size - offset))
-                      if not chunk:
-                          raise RuntimeError(f"Unexpected end of file while uploading {remote_name}")
-                      end = offset + len(chunk) - 1
-                      for attempt in range(1, 7):
-                          try:
-                              status, body, headers = send(chunk, f"bytes {offset}-{end}/{size}")
-                              if status in (200, 201):
-                                  result = json.loads(body)
-                                  offset = size
-                              else:
-                                  offset = next_offset(headers)
-                              break
-                          except Exception as error:
-                              print(f"{remote_name}: upload attempt {attempt} failed: {error}", flush=True)
-                              if attempt == 6:
-                                  raise
-                              time.sleep(5 * attempt)
-                              offset, completed = query_server_offset()
-                              if completed is not None:
-                                  result = completed
-                                  break
-                      print(f"{remote_name}: uploaded {offset:,} / {size:,} bytes", flush=True)
-                      if result is not None:
-                          break
-
-              if result is None:
-                  raise RuntimeError(f"Drive upload for {remote_name} ended without a completed response")
-              print(f"Drive upload complete: {remote_name} (file ID: {result.get('id', 'unknown')})", flush=True)
-
-          upload_file(os.environ["IPA"], "RABBIDS-PARTY-OF-LEGENDS.ipa")
-          upload_file(os.environ["ROMFS_IMAGE"], "RomFS.img")
-          PY
+      - name: Upload IPA and separate game data as Artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nxnative-ipa-output
+          path: |
+            ${{ env.OUT_IPA }}
+            ${{ env.ROMFS_IMAGE }}
+          retention-days: 3
 
       - name: Upload build diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: rabbids-party-of-legends-build-logs
+          name: nxnative-build-logs
           path: |
-            ${{ runner.temp }}/rabbidspartyoflegends/*_build/logs/**
-            ${{ runner.temp }}/rabbidspartyoflegends/*_build/profile/**
+            ${{ runner.temp }}/game_files/*_build/logs/**
+            ${{ runner.temp }}/game_files/*_build/profile/**
           if-no-files-found: warn
           retention-days: 7
 
