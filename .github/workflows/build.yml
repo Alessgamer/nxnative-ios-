@@ -4,7 +4,7 @@ name: "Another Crab's Treasure - IPA (No-BC)"
   workflow_dispatch:
     inputs:
       drive_folder_id:
-        description: "Google Drive folder ID holding the Another Crab's Treasure NSP/XCI/NSZ files (base + update + DLC)"
+        description: "Google Drive folder ID holding the Another Crab's Treasure base-game NSP/XCI/NSZ file"
         required: true
         default: ""
       output_folder_id:
@@ -110,11 +110,27 @@ jobs:
               if not next_page:
                   break
               params["pageToken"] = next_page
-          # Only game files: the folder may also hold finished IPAs or other things
-          games = [f for f in files if f["name"].lower().endswith(GAME_EXT)]
-          print("Folder holds %d file(s), %d game file(s)" % (len(files), len(games)), flush=True)
-          if not games:
+          # Use the base game only; ignore update and DLC packages.
+          game_files = [f for f in files if f["name"].lower().endswith(GAME_EXT)]
+          print("Folder holds %d file(s), %d game file(s)" % (len(files), len(game_files)), flush=True)
+          if not game_files:
               raise SystemExit("No .nsp/.xci/.nsz/.xcz files found in that Drive folder")
+
+          excluded_words = {"update", "updated", "patch", "dlc", "addon", "add-on"}
+          games = []
+          for f in game_files:
+              words = set(re.findall(r"[a-z0-9]+", f["name"].lower()))
+              if not (words & excluded_words):
+                  games.append(f)
+
+          if len(games) != 1:
+              raise SystemExit(
+                  "Expected exactly one identifiable base-game file after excluding update/DLC packages; "
+                  "found %d. Files in folder: %s" %
+                  (len(games), ", ".join(f["name"] for f in game_files))
+              )
+
+          print("Base-game-only build selected: " + games[0]["name"], flush=True)
 
           def download(f, dest):
               md5 = hashlib.md5()
