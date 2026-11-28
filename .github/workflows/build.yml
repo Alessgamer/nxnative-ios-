@@ -1,10 +1,10 @@
-name: "Grounded - IPA (No-BC)"
+name: "Security Breach - IPA (No-BC)"
 
 "on":
   workflow_dispatch:
     inputs:
       drive_folder_id:
-        description: "Google Drive folder ID holding the Grounded NSP/XCI/NSZ files (base + update + DLC)"
+        description: "Google Drive folder ID holding the Security Breach NSP/XCI/NSZ files (base + update + DLC)"
         required: true
         default: ""
       output_folder_id:
@@ -55,7 +55,7 @@ jobs:
           echo "Disk space after cleanup:"
           df -h /
 
-      - name: Download game from Google Drive and write keys
+      - name: Download Security Breach from Google Drive and write keys
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
@@ -64,7 +64,7 @@ jobs:
           PROD_KEYS: ${{ secrets.PROD_KEYS }}
         run: |
           set -euo pipefail
-          GAME_DIR="$RUNNER_TEMP/grounded"
+          GAME_DIR="$RUNNER_TEMP/security-breach"
           mkdir -p "$GAME_DIR"
 
           for name in GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET GOOGLE_REFRESH_TOKEN FOLDER_ID PROD_KEYS; do
@@ -157,20 +157,20 @@ jobs:
           ls -lh "$GAME_DIR"
           df -h /
 
-      - name: "Build unsigned Grounded IPA"
+      - name: "Build unsigned Security Breach IPA"
         working-directory: nxnative
         env:
           DM_NO_BC_ASTC: all
         run: |
           set -euo pipefail
-          BUILD_LOG="$RUNNER_TEMP/grounded-build.log"
+          BUILD_LOG="$RUNNER_TEMP/security-breach-build.log"
           "$RUNNER_TEMP/nx-venv/bin/python" scripts/build_ipa_from_nsp.py \
-            "$RUNNER_TEMP/grounded" \
+            "$RUNNER_TEMP/security-breach" \
             -k "$RUNNER_TEMP/prod.keys" \
             --allow-other-metal \
             --romfs separate \
             --keep-extracted \
-            -o "$RUNNER_TEMP/GROUNDED.ipa" 2>&1 | tee "$BUILD_LOG"
+            -o "$RUNNER_TEMP/SECURITY-BREACH.ipa" 2>&1 | tee "$BUILD_LOG"
 
           python3 - "$BUILD_LOG" "$GITHUB_ENV" <<'PY'
           import os
@@ -197,7 +197,7 @@ jobs:
           print(f"Verified separate RomFS image: {romfs_image} ({romfs_image.stat().st_size:,} bytes)")
           PY
 
-      - name: Upload IPA and separate game data to Google Drive
+      - name: Upload Security Breach IPA and separate game data to Google Drive
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
@@ -323,18 +323,18 @@ jobs:
                   raise RuntimeError(f"Drive upload for {remote_name} ended without a completed response")
               print(f"Drive upload complete: {remote_name} (file ID: {result.get('id', 'unknown')})", flush=True)
 
-          upload_file(os.environ["IPA"], "GROUNDED.ipa")
-          upload_file(os.environ["ROMFS_IMAGE"], "GROUNDED-RomFS.img")
+          upload_file(os.environ["IPA"], "SECURITY-BREACH.ipa")
+          upload_file(os.environ["ROMFS_IMAGE"], "RomFS.img")
           PY
 
       - name: Upload build diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: grounded-build-logs
+          name: security-breach-build-logs
           path: |
-            ${{ runner.temp }}/grounded/*_build/logs/**
-            ${{ runner.temp }}/grounded/*_build/profile/**
+            ${{ runner.temp }}/security-breach/*_build/logs/**
+            ${{ runner.temp }}/security-breach/*_build/profile/**
           if-no-files-found: warn
           retention-days: 7
 
