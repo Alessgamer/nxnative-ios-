@@ -4,7 +4,7 @@ name: "Another Crab's Treasure - IPA (No-BC)"
   workflow_dispatch:
     inputs:
       drive_folder_id:
-        description: "Google Drive folder ID holding the Another Crab's Treasure base game, required update, and optional DLC files"
+        description: "Google Drive folder ID holding the Another Crab's Treasure NSP/XCI/NSZ files (base + update + DLC)"
         required: true
         default: ""
       output_folder_id:
@@ -115,28 +115,6 @@ jobs:
           print("Folder holds %d file(s), %d game file(s)" % (len(files), len(games)), flush=True)
           if not games:
               raise SystemExit("No .nsp/.xci/.nsz/.xcz files found in that Drive folder")
-
-          # This game's base program is sparse and cannot be extracted without its update.
-          # The title IDs are also present in the standard NXNative package filenames.
-          base_title_id = "0100a21017c42000"
-          update_title_id = "0100a21017c42800"
-          base_files = [f for f in games if base_title_id in f["name"].lower()]
-          update_files = [f for f in games if update_title_id in f["name"].lower()]
-          if not base_files:
-              raise SystemExit(
-                  "Missing Another Crab's Treasure base package "
-                  f"({base_title_id.upper()}) in the Drive folder"
-              )
-          if not update_files:
-              raise SystemExit(
-                  "Missing the required Another Crab's Treasure update package "
-                  f"({update_title_id.upper()}); the base package alone cannot be extracted"
-              )
-          print(
-              "Verified required packages: %d base, %d update; other game files (including DLC) will also be included"
-              % (len(base_files), len(update_files)),
-              flush=True,
-          )
 
           def download(f, dest):
               md5 = hashlib.md5()
