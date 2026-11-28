@@ -1,10 +1,10 @@
-name: "Another Crab's Treasure - IPA (No-BC)"
+name: "WarioWare: Move It! - IPA (No-BC)"
 
 "on":
   workflow_dispatch:
     inputs:
       drive_folder_id:
-        description: "Google Drive folder ID holding the Another Crab's Treasure NSP/XCI/NSZ files (base + update + DLC)"
+        description: "Google Drive folder ID holding the WarioWare: Move It! base game file (.NSP/.XCI/.NSZ/.XCZ); update and DLC files are not required"
         required: true
         default: ""
       output_folder_id:
@@ -64,7 +64,7 @@ jobs:
           PROD_KEYS: ${{ secrets.PROD_KEYS }}
         run: |
           set -euo pipefail
-          GAME_DIR="$RUNNER_TEMP/anothercrabstreasure"
+          GAME_DIR="$RUNNER_TEMP/wariowaremoveit"
           mkdir -p "$GAME_DIR"
 
           for name in GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET GOOGLE_REFRESH_TOKEN FOLDER_ID PROD_KEYS; do
@@ -157,20 +157,23 @@ jobs:
           ls -lh "$GAME_DIR"
           df -h /
 
-      - name: "Build unsigned Another Crab's Treasure IPA"
+      - name: "Build unsigned WarioWare: Move It! IPA"
         working-directory: nxnative
         env:
           DM_NO_BC_ASTC: all
         run: |
           set -euo pipefail
-          BUILD_LOG="$RUNNER_TEMP/anothercrabstreasure-build.log"
+          BUILD_LOG="$RUNNER_TEMP/wariowaremoveit-build.log"
           "$RUNNER_TEMP/nx-venv/bin/python" scripts/build_ipa_from_nsp.py \
-            "$RUNNER_TEMP/anothercrabstreasure" \
+            "$RUNNER_TEMP/wariowaremoveit" \
             -k "$RUNNER_TEMP/prod.keys" \
             --allow-other-metal \
+            --title-id 010045B018EC2000 \
+            --package v0 \
+            --app-name "WarioWare: Move It!" \
             --romfs separate \
             --keep-extracted \
-            -o "$RUNNER_TEMP/ANOTHER-CRABS-TREASURE.ipa" 2>&1 | tee "$BUILD_LOG"
+            -o "$RUNNER_TEMP/WARIOWARE-MOVE-IT.ipa" 2>&1 | tee "$BUILD_LOG"
 
           python3 - "$BUILD_LOG" "$GITHUB_ENV" <<'PY'
           import os
@@ -204,7 +207,7 @@ jobs:
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
           OUTPUT_FOLDER_ID: ${{ inputs.output_folder_id }}
           DRIVE_FOLDER_ID: ${{ inputs.drive_folder_id }}
-          IPA: ${{ runner.temp }}/ANOTHER-CRABS-TREASURE.ipa
+          IPA: ${{ runner.temp }}/WARIOWARE-MOVE-IT.ipa
           ROMFS_IMAGE: ${{ env.ROMFS_IMAGE }}
         run: |
           set -euo pipefail
@@ -323,7 +326,7 @@ jobs:
                   raise RuntimeError(f"Drive upload for {remote_name} ended without a completed response")
               print(f"Drive upload complete: {remote_name} (file ID: {result.get('id', 'unknown')})", flush=True)
 
-          upload_file(os.environ["IPA"], "ANOTHER-CRABS-TREASURE.ipa")
+          upload_file(os.environ["IPA"], "WARIOWARE-MOVE-IT.ipa")
           upload_file(os.environ["ROMFS_IMAGE"], "RomFS.img")
           PY
 
@@ -331,10 +334,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: another-crabs-treasure-build-logs
+          name: warioware-move-it-build-logs
           path: |
-            ${{ runner.temp }}/anothercrabstreasure/*_build/logs/**
-            ${{ runner.temp }}/anothercrabstreasure/*_build/profile/**
+            ${{ runner.temp }}/wariowaremoveit/*_build/logs/**
+            ${{ runner.temp }}/wariowaremoveit/*_build/profile/**
           if-no-files-found: warn
           retention-days: 7
 
